@@ -4,6 +4,39 @@ use serde::{Serialize, ser::Impossible};
 
 use crate::{Error, ErrorCode, error::Result};
 
+/// Controls how JSON5 property names are rendered.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PropertyNameStyle {
+    /// Omit quotes for property names that are valid JSON5 identifiers.
+    #[default]
+    PreferUnquoted,
+    /// Always emit property names as double-quoted strings.
+    DoubleQuoted,
+}
+
+/// Serialization options for JSON5 output.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SerializerOptions {
+    property_name_style: PropertyNameStyle,
+}
+
+impl SerializerOptions {
+    /// Creates a new set of serializer options.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            property_name_style: PropertyNameStyle::PreferUnquoted,
+        }
+    }
+
+    /// Sets how property names are rendered.
+    #[must_use]
+    pub const fn property_name_style(mut self, style: PropertyNameStyle) -> Self {
+        self.property_name_style = style;
+        self
+    }
+}
+
 /// Serialize a type implementing [`Serialize`] to a JSON5 string.
 ///
 /// # Example
@@ -32,8 +65,20 @@ use crate::{Error, ErrorCode, error::Result};
 /// Fails if we can't express `T` in JSON5 (e.g. we try to serialize an object key without an
 /// obvious string representation).
 pub fn to_string<T: Serialize>(value: &T) -> Result<String> {
+    to_string_with_options(value, SerializerOptions::new())
+}
+
+/// Serialize a type implementing [`Serialize`] to a JSON5 string using the given options.
+///
+/// # Errors
+/// Fails if we can't express `T` in JSON5 (e.g. we try to serialize an object key without an
+/// obvious string representation).
+pub fn to_string_with_options<T: Serialize>(
+    value: &T,
+    options: SerializerOptions,
+) -> Result<String> {
     let mut w = Vec::new();
-    to_writer(&mut w, value)?;
+    to_writer_with_options(&mut w, value, options)?;
     #[expect(clippy::missing_panics_doc)]
     Ok(String::from_utf8(w).expect("we only write valid UTF-8"))
 }
@@ -44,18 +89,62 @@ pub fn to_string<T: Serialize>(value: &T) -> Result<String> {
 /// Fails if we can't express `T` in JSON5 (e.g. we try to serialize an object key without an
 /// obvious string representation) or if there's an error writing to the writer.
 pub fn to_writer<T: Serialize, W: Write>(w: W, value: &T) -> Result<()> {
-    value.serialize(&mut Serializer::new(w))
+    to_writer_with_options(w, value, SerializerOptions::new())
+}
+
+/// Serialize a type implementing [`Serialize`] to JSON5 using the given options and write it to the
+/// provided writer.
+///
+/// # Errors
+/// Fails if we can't express `T` in JSON5 (e.g. we try to serialize an object key without an
+/// obvious string representation) or if there's an error writing to the writer.
+pub fn to_writer_with_options<T: Serialize, W: Write>(
+    w: W,
+    value: &T,
+    options: SerializerOptions,
+) -> Result<()> {
+    value.serialize(&mut Serializer::with_options(w, options))
 }
 
 /// A serializer that knows how to serialize types implementing [`Serialize`] as JSON5.
 pub struct Serializer<W: Write> {
     w: W,
     depth: usize,
+    options: SerializerOptions,
 }
 
 impl<W: Write> Serializer<W> {
     pub fn new(w: W) -> Self {
-        Self { w, depth: 0 }
+        Self::with_options(w, SerializerOptions::new())
+    }
+
+    pub fn with_options(w: W, options: SerializerOptions) -> Self {
+        Self {
+            w,
+            depth: 0,
+            options,
+        }
+    }
+
+    fn serialize_str_with_delimiter(&mut self, delimiter: char, value: &str) -> Result<()> {
+        write!(self.w, "{delimiter}")?;
+        for c in value.chars() {
+            match crate::char::escape(delimiter, c) {
+                Some(escaped) => write!(self.w, "{escaped}")?,
+                None => write!(self.w, "{c}")?,
+            }
+        }
+        write!(self.w, "{delimiter}")?;
+        Ok(())
+    }
+
+    fn serialize_str_auto(&mut self, value: &str) -> Result<()> {
+        let delimiter = if value.contains('"') && !value.contains('\'') {
+            '\''
+        } else {
+            '"'
+        };
+        self.serialize_str_with_delimiter(delimiter, value)
     }
 }
 
@@ -108,31 +197,12 @@ impl<'a, W: Write> serde::ser::Serializer for &'a mut Serializer<W> {
     serialize_float!(serialize_f64, f64);
 
     fn serialize_char(self, v: char) -> Result<Self::Ok> {
-        if v == '"' {
-            write!(self.w, r#"'"'"#)
-        } else if let Some(escaped) = crate::char::escape('"', v) {
-            write!(self.w, r#""{escaped}""#)
-        } else {
-            write!(self.w, r#""{v}""#)
-        }
-        .map_err(Into::into)
+        let mut buffer = [0; 4];
+        self.serialize_str_auto(v.encode_utf8(&mut buffer))
     }
 
     fn serialize_str(self, v: &str) -> Result<Self::Ok> {
-        let delimiter = if v.contains('"') && !v.contains('\'') {
-            '\''
-        } else {
-            '"'
-        };
-        write!(self.w, "{delimiter}")?;
-        for c in v.chars() {
-            match crate::char::escape(delimiter, c) {
-                Some(escaped) => write!(self.w, "{escaped}")?,
-                None => write!(self.w, "{c}")?,
-            }
-        }
-        write!(self.w, "{delimiter}")?;
-        Ok(())
+        self.serialize_str_auto(v)
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok> {
@@ -476,29 +546,42 @@ impl<W: Write> serde::ser::Serializer for MapKey<'_, W> {
     serialize_quoted!(serialize_f64, f64);
 
     fn serialize_bool(self, v: bool) -> Result<Self::Ok> {
-        self.ser.serialize_bool(v)
+        if self.ser.options.property_name_style == PropertyNameStyle::DoubleQuoted {
+            self.ser
+                .serialize_str_with_delimiter('"', if v { "true" } else { "false" })
+        } else {
+            self.ser.serialize_bool(v)
+        }
     }
 
     fn serialize_char(self, v: char) -> Result<Self::Ok> {
-        if crate::char::is_json5_identifier_start(v) {
+        if self.ser.options.property_name_style == PropertyNameStyle::DoubleQuoted {
+            let mut buffer = [0; 4];
+            self.ser
+                .serialize_str_with_delimiter('"', v.encode_utf8(&mut buffer))
+        } else if crate::char::is_json5_identifier_start(v) {
             write!(self.ser.w, "{v}")?;
+            Ok(())
         } else {
-            self.ser.serialize_char(v)?;
+            self.ser.serialize_char(v)
         }
-        Ok(())
     }
 
     fn serialize_str(self, v: &str) -> Result<Self::Ok> {
-        let mut chars = v.chars();
-        if let Some(first) = chars.next()
-            && crate::char::is_json5_identifier_start(first)
-            && chars.all(crate::char::is_json5_identifier)
-        {
-            write!(self.ser.w, "{v}")?;
+        if self.ser.options.property_name_style == PropertyNameStyle::DoubleQuoted {
+            self.ser.serialize_str_with_delimiter('"', v)
         } else {
-            self.ser.serialize_str(v)?;
+            let mut chars = v.chars();
+            if let Some(first) = chars.next()
+                && crate::char::is_json5_identifier_start(first)
+                && chars.all(crate::char::is_json5_identifier)
+            {
+                write!(self.ser.w, "{v}")?;
+                Ok(())
+            } else {
+                self.ser.serialize_str(v)
+            }
         }
-        Ok(())
     }
 
     fn serialize_unit_variant(

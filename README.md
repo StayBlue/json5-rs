@@ -63,9 +63,9 @@ into a struct with `snake_case` fields). See the Serde docs, especially the [Att
 ## Serialization
 
 Similarly, implementing `serde::Serialize` on a Rust type allows you to produce a JSON5
-serialization of values of that type with `to_string` or `to_writer`. The serializer will omit
-quotes around object keys where possible and will indent nested objects and arrays, but is otherwise
-fairly basic.
+serialization of values of that type with `to_string` or `to_writer`. The default serializer will
+omit quotes around object keys where possible and will indent nested objects and arrays, but is
+otherwise fairly basic.
 
 ```rust
 use serde_derive::Serialize;
@@ -84,6 +84,32 @@ let config = Config {
 assert_eq!(&json5::to_string(&config)?, "{
   foo: 42,
   bar: \"baz\",
+}");
+```
+
+If you need stricter output, `to_string_with_options` and `to_writer_with_options` let you
+customize the serializer. For example, property names can be forced to use double quotes:
+
+```rust
+use serde_derive::Serialize;
+
+#[derive(Serialize)]
+struct Config<'a> {
+    foo: u32,
+    bar: &'a str,
+}
+
+let config = Config {
+    foo: 42,
+    bar: "baz",
+};
+
+let options = json5::SerializerOptions::new()
+    .property_name_style(json5::PropertyNameStyle::DoubleQuoted);
+
+assert_eq!(&json5::to_string_with_options(&config, options)?, "{
+  \"foo\": 42,
+  \"bar\": \"baz\",
 }");
 ```
 

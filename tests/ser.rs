@@ -1,5 +1,7 @@
 use indexmap::IndexMap;
-use json5::{Error, ErrorCode, to_string};
+use json5::{
+    Error, ErrorCode, PropertyNameStyle, SerializerOptions, to_string, to_string_with_options,
+};
 use serde_bytes::{ByteBuf, Bytes};
 use serde_derive::Serialize;
 
@@ -155,6 +157,44 @@ fn serialize_object() {
     assert_eq!(
         to_string(&IndexMap::from([(E::A, 'a'), (E::B, 'b'), (E::C(()), 'c')])),
         Err(Error::new(ErrorCode::InvalidKey)),
+    );
+}
+
+#[test]
+fn serialize_object_with_double_quoted_property_names() {
+    #[derive(Serialize)]
+    struct Image<'a> {
+        width: usize,
+        height: usize,
+        aspect_ratio: &'a str,
+    }
+
+    let options = SerializerOptions::new().property_name_style(PropertyNameStyle::DoubleQuoted);
+
+    assert_eq!(
+        to_string_with_options(
+            &IndexMap::from([("foo", 0), ("bar", 1), ("a b", 3)]),
+            options,
+        ),
+        Ok("{\n  \"foo\": 0,\n  \"bar\": 1,\n  \"a b\": 3,\n}".to_owned())
+    );
+    assert_eq!(
+        to_string_with_options(&IndexMap::from([(true, "yes"), (false, "no")]), options),
+        Ok("{\n  \"true\": \"yes\",\n  \"false\": \"no\",\n}".to_owned())
+    );
+    assert_eq!(
+        to_string_with_options(
+            &Image {
+                width: 1920,
+                height: 1080,
+                aspect_ratio: "16:9",
+            },
+            options,
+        ),
+        Ok(
+            "{\n  \"width\": 1920,\n  \"height\": 1080,\n  \"aspect_ratio\": \"16:9\",\n}"
+                .to_owned()
+        )
     );
 }
 

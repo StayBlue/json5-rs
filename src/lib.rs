@@ -57,8 +57,8 @@
 //! # Serialization
 //!
 //! Similarly, implementing [`serde::Serialize`] on a Rust type allows you to produce a JSON5
-//! serialization of values of that type with [`to_string`] or [`to_writer`]. The serializer will
-//! omit quotes around object keys where possible and will indent nested objects and arrays, but is
+//! serialization of values of that type with [`to_string`] or [`to_writer`]. The default serializer
+//! omits quotes around object keys where possible and indents nested objects and arrays, but is
 //! otherwise fairly basic.
 //!
 //! ```
@@ -78,6 +78,33 @@
 //! assert_eq!(&json5::to_string(&config)?, "{
 //!   foo: 42,
 //!   bar: \"baz\",
+//! }");
+//! # Ok::<(), json5::Error>(())
+//! ```
+//!
+//! If you need stricter output, [`to_string_with_options`] and [`to_writer_with_options`] allow you
+//! to customize the serializer. For example, property names can be forced to use double quotes:
+//!
+//! ```
+//! use serde_derive::Serialize;
+//!
+//! #[derive(Serialize)]
+//! struct Config<'a> {
+//!     foo: u32,
+//!     bar: &'a str,
+//! }
+//!
+//! let config = Config {
+//!     foo: 42,
+//!     bar: "baz",
+//! };
+//!
+//! let options = json5::SerializerOptions::new()
+//!     .property_name_style(json5::PropertyNameStyle::DoubleQuoted);
+//!
+//! assert_eq!(&json5::to_string_with_options(&config, options)?, "{
+//!   \"foo\": 42,
+//!   \"bar\": \"baz\",
 //! }");
 //! # Ok::<(), json5::Error>(())
 //! ```
@@ -123,4 +150,7 @@ mod unicode;
 
 pub use de::{Deserializer, from_str};
 pub use error::{Error, ErrorCode, Position};
-pub use ser::{Serializer, to_string, to_writer};
+pub use ser::{
+    PropertyNameStyle, Serializer, SerializerOptions, to_string, to_string_with_options, to_writer,
+    to_writer_with_options,
+};
